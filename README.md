@@ -125,31 +125,41 @@ The human-clearing boundary (0.40) sits closer to the middle than the AI boundar
 
 I ran four deliberately-chosen inputs (clearly AI, clearly human, formal-human
 borderline, edited-AI borderline) through [`test_signals.py`](test_signals.py) and
-checked that scores *spread* and matched intuition. They did — and critically, the two
-borderline cases land in lower-confidence bands rather than being confidently
-mislabeled. (Results below are **heuristics-only**, i.e. no Groq key; with the LLM
-signal the "clearly AI" case rises past 0.70 into `likely_ai`.)
+checked that scores *spread* and matched intuition. Full live ensemble run (Groq LLM +
+both heuristics):
+
+| Input | llm | stylo | markers | ai_likelihood | attribution | confidence |
+|---|---|---|---|---|---|---|
+| Clearly AI | 0.80 | 0.449 | 1.00 | 0.735 | **likely_ai** | 0.735 |
+| Clearly human | 0.20 | 0.124 | 0.036 | 0.145 | **likely_human** | 0.855 |
+| Borderline: formal human | 0.80 | 0.622 | 0.400 | 0.667 | **uncertain** | 0.667 |
+| Borderline: edited AI | 0.40 | 0.445 | 0.000 | 0.334 | **likely_human** | 0.666 |
+
+The scores spread cleanly, and critically the two borderline cases land in lower bands
+rather than being confidently mislabeled. The **formal-human** row is the key result:
+the LLM alone calls it AI (`0.80`), but the ensemble + asymmetric thresholds hold it at
+*uncertain* and make no accusation — the false-positive protection working as designed.
 
 ### Two example submissions with noticeably different confidence
 
 **High-confidence example — clearly human writing:**
 ```
 input:  "ok so i finally tried that new ramen place downtown and honestly? underwhelming..."
-signals: llm=None  stylometry=0.124  markers=0.036
-ai_likelihood=0.089  →  likely_human   confidence=0.911
-label:  "✍️ Likely human-written  ·  91% confidence"
+signals: llm=0.2  stylometry=0.124  markers=0.036
+ai_likelihood=0.145  →  likely_human   confidence=0.855
+label:  "✍️ Likely human-written  ·  86% confidence"
 ```
 
 **Lower-confidence example — formal human writing (borderline):**
 ```
 input:  "The relationship between monetary policy and asset price inflation has been
          extensively studied in the literature..."
-signals: llm=None  stylometry=0.622  markers=0.400
-ai_likelihood=0.533  →  uncertain   confidence=0.533
-label:  "❓ Authorship uncertain  ·  only 53% confidence"
+signals: llm=0.8  stylometry=0.622  markers=0.400
+ai_likelihood=0.667  →  uncertain   confidence=0.667
+label:  "❓ Authorship uncertain  ·  only 67% confidence"
 ```
 
-The same pipeline produces `0.911` confidence on one piece and `0.533` on another — the
+The same pipeline produces `0.855` confidence on one piece and `0.667` on another — the
 score is doing real work, not returning a constant. The formal-human piece is exactly
 the case where a naive detector would falsely cry "AI"; the asymmetric design instead
 holds it at *uncertain* and makes no accusation.
@@ -247,43 +257,44 @@ table `audit_log`) — never `print()`. Each row carries timestamp, content & cr
 event type, attribution, confidence, `ai_likelihood`, all three individual signal scores,
 status, and any appeal reasoning. Read it back as JSON via `GET /log`.
 
-**Sample (`GET /log`) — 3+ entries including an appeal:**
+**Sample (`GET /log`) — 3+ entries including an appeal (live ensemble run):**
 ```json
 {
   "entries": [
     {
       "id": 3, "event_type": "appeal",
-      "content_id": "47a7bd6e-320c-4622-9616-2a09370238b2",
-      "creator_id": "test-user-1",
-      "timestamp": "2026-06-29T05:58:10.142Z",
-      "attribution": "likely_human", "confidence": 0.704, "ai_likelihood": 0.296,
-      "llm_score": null, "stylo_score": 0.226, "marker_score": 0.4,
+      "content_id": "940b1f25-b8fc-4436-9c74-57990bbf377e",
+      "creator_id": "author-human",
+      "timestamp": "2026-06-29T06:10:22.514Z",
+      "attribution": "likely_human", "confidence": 0.791, "ai_likelihood": 0.209,
+      "llm_score": 0.2, "stylo_score": 0.098, "marker_score": 0.4,
       "status": "under_review",
-      "appeal_reasoning": "I wrote this myself. I am a non-native English speaker..."
+      "appeal_reasoning": "I wrote this myself from personal experience."
     },
     {
       "id": 2, "event_type": "classification",
-      "content_id": "47a7bd6e-320c-4622-9616-2a09370238b2",
-      "creator_id": "test-user-1",
-      "timestamp": "2026-06-29T05:57:55.071Z",
-      "attribution": "likely_human", "confidence": 0.704, "ai_likelihood": 0.296,
-      "llm_score": null, "stylo_score": 0.226, "marker_score": 0.4,
+      "content_id": "940b1f25-b8fc-4436-9c74-57990bbf377e",
+      "creator_id": "author-human",
+      "timestamp": "2026-06-29T06:10:18.203Z",
+      "attribution": "likely_human", "confidence": 0.791, "ai_likelihood": 0.209,
+      "llm_score": 0.2, "stylo_score": 0.098, "marker_score": 0.4,
       "status": "classified", "appeal_reasoning": null
     },
     {
       "id": 1, "event_type": "classification",
-      "content_id": "241f4c1c-121a-4010-9fe1-4fe1b60f6004",
-      "creator_id": "test-user-2",
-      "timestamp": "2026-06-29T05:56:30.167Z",
-      "attribution": "uncertain", "confidence": 0.669, "ai_likelihood": 0.669,
-      "llm_score": null, "stylo_score": 0.449, "marker_score": 1.0,
+      "content_id": "1c7994d1-f592-4345-830f-6337a0948ec7",
+      "creator_id": "author-ai",
+      "timestamp": "2026-06-29T06:10:14.667Z",
+      "attribution": "likely_ai", "confidence": 0.735, "ai_likelihood": 0.735,
+      "llm_score": 0.8, "stylo_score": 0.449, "marker_score": 1.0,
       "status": "classified", "appeal_reasoning": null
     }
   ]
 }
 ```
 The same `content_id` appears as both a `classification` and a later `appeal` row — the
-original decision is preserved and the appeal is appended, not overwritten.
+original decision is preserved and the appeal is appended, not overwritten. (`llm_score`
+is `null` only when no Groq key is configured; here all three signals fired.)
 
 ---
 

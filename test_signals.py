@@ -5,6 +5,9 @@ and prints each signal + the fused result. Run with: python test_signals.py
 shows as None and the ensemble reweights to the two heuristics.)
 """
 
+from dotenv import load_dotenv
+load_dotenv()  # so the LLM signal sees GROQ_API_KEY when run standalone
+
 import signals
 
 SAMPLES = {
