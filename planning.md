@@ -198,7 +198,24 @@ and that the thresholds in code match this doc (they did not silently drift).
 to `under_review` and adds a log row with `appeal_reasoning`; test rate limiting flips
 200→429.
 
-## Stretch features attempted
+## Stretch features attempted (all four)
 
-- **Ensemble detection (3+ signals with documented weighting):** implemented — three
-  signals fused with the weights above and graceful renormalization. See §1.
+1. **Ensemble detection (3+ signals, documented weighting & conflict resolution):**
+   three signals fused with weights `0.50/0.30/0.20` and graceful renormalization (§1).
+   Conflicts resolved by weighted vote (no signal vetoes) + asymmetric thresholds (ties
+   break toward the human) + a surfaced `signal_spread` field. Individual scores are
+   returned alongside the ensemble result.
+
+2. **Provenance certificate (verified-human):** `POST /verify/challenge` issues a
+   surprise writing prompt; `POST /verify/complete` runs the response through the text
+   detector and issues a `CERT-…` certificate only if it reads `likely_human`. Verified
+   creators' future submissions carry a distinct 🛡️ badge prepended to the standard
+   label. Stored in a `creators` table.
+
+3. **Analytics dashboard (`GET /analytics`):** verdict distribution + AI:human ratio,
+   appeal rate, average confidence, submissions by content type, verified-creator count.
+
+4. **Multi-modal support (image metadata):** `content_type: "image_metadata"` routes to
+   `analyze_metadata`, which scores three metadata signals — tool/software tag, camera
+   EXIF fingerprint, presence of a generation prompt — through the same combiner,
+   classifier, labels, audit log, and appeal flow as text.

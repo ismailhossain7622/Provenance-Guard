@@ -164,16 +164,27 @@ def signal_markers(text):
 # --------------------------------------------------------------------------- #
 # Ensemble fusion
 # --------------------------------------------------------------------------- #
+def _weighted(scores, weights):
+    """Weighted average over present (non-None) signals, weights renormalized."""
+    present = {k: v for k, v in scores.items() if v is not None}
+    if not present:
+        return 0.5  # no signal could run -> maximally uncertain
+    total_w = sum(weights[k] for k in present)
+    return _clamp(sum(weights[k] * v for k, v in present.items()) / total_w)
+
+
 def combine_signals(scores):
     """
     scores: dict like {"llm": 0.8 or None, "stylometry": 0.3, "markers": 0.6}
     Returns ai_likelihood in [0,1], renormalizing weights over present signals.
     """
-    present = {k: v for k, v in scores.items() if v is not None}
-    if not present:
-        return 0.5  # no signal could run -> maximally uncertain
-    total_w = sum(WEIGHTS[k] for k in present)
-    return _clamp(sum(WEIGHTS[k] * v for k, v in present.items()) / total_w)
+    return _weighted(scores, WEIGHTS)
+
+
+def signal_spread(scores):
+    """How much the present signals disagree (max - min), in [0,1]. 0 = consensus."""
+    present = [v for v in scores.values() if v is not None]
+    return round(max(present) - min(present), 3) if len(present) > 1 else 0.0
 
 
 def classify(ai_likelihood):
@@ -215,19 +226,70 @@ def make_label(attribution, confidence):
     )
 
 
+def _build_result(scores, ai_likelihood, content_type):
+    attribution, confidence = classify(ai_likelihood)
+    return {
+        "content_type": content_type,
+        "attribution": attribution,
+        "confidence": confidence,
+        "ai_likelihood": ai_likelihood,
+        "signals": scores,
+        "signal_spread": signal_spread(scores),  # ensemble conflict indicator
+        "label": make_label(attribution, confidence),
+    }
+
+
 def analyze(text):
-    """Full pipeline: run all signals, fuse, classify, label. Returns a dict."""
+    """Full TEXT pipeline: run all signals, fuse, classify, label. Returns a dict."""
     scores = {
         "llm": signal_llm(text),
         "stylometry": signal_stylometry(text),
         "markers": signal_markers(text),
     }
     ai_likelihood = round(combine_signals(scores), 3)
-    attribution, confidence = classify(ai_likelihood)
-    return {
-        "attribution": attribution,
-        "confidence": confidence,
-        "ai_likelihood": ai_likelihood,
-        "signals": scores,
-        "label": make_label(attribution, confidence),
+    return _build_result(scores, ai_likelihood, "text")
+
+
+# --------------------------------------------------------------------------- #
+# Multi-modal extension — image metadata pipeline (stretch).
+# Instead of pixels, we attribute an image from its structured metadata: the
+# generation tool tag, capture (EXIF) fingerprint, and presence of a gen prompt.
+# Same contract as text: each signal -> [0,1] (1 = AI) or None; fused the same way.
+# --------------------------------------------------------------------------- #
+METADATA_WEIGHTS = {"tool_tag": 0.50, "capture_exif": 0.30, "gen_prompt": 0.20}
+
+AI_IMAGE_TOOLS = [
+    "stable diffusion", "midjourney", "dall-e", "dalle", "firefly", "imagen",
+    "flux", "sdxl", "automatic1111", "comfyui", "novelai", "generative",
+]
+
+
+def meta_signal_tool(meta):
+    """The 'Software'/'tool' field. Known AI generator -> AI; a camera/editor -> human."""
+    sw = str(meta.get("software", "")).lower().strip()
+    if not sw:
+        return None
+    return 0.95 if any(t in sw for t in AI_IMAGE_TOOLS) else 0.10
+
+
+def meta_signal_capture(meta):
+    """Camera-capture fingerprint (make/model/EXIF/ISO/focal). Present -> human-shot."""
+    has_capture = any(meta.get(k) for k in
+                      ("camera_make", "camera_model", "exif", "iso", "focal_length"))
+    return 0.05 if has_capture else 0.60  # absence is suspicious, not conclusive
+
+
+def meta_signal_prompt(meta):
+    """A stored generation prompt is a near-certain AI tell. Absence isn't informative."""
+    return 0.95 if meta.get("generation_prompt") else None
+
+
+def analyze_metadata(meta):
+    """Full IMAGE-METADATA pipeline. `meta` is a dict of metadata fields."""
+    scores = {
+        "tool_tag": meta_signal_tool(meta),
+        "capture_exif": meta_signal_capture(meta),
+        "gen_prompt": meta_signal_prompt(meta),
     }
+    ai_likelihood = round(_weighted(scores, METADATA_WEIGHTS), 3)
+    return _build_result(scores, ai_likelihood, "image_metadata")

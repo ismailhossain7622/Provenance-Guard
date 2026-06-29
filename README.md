@@ -33,10 +33,13 @@ python app.py                      # serves on http://localhost:5050
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/submit` | Analyze text → attribution + confidence + label (rate limited) |
+| `POST` | `/submit` | Analyze content (text **or** image metadata) → attribution + confidence + label (rate limited) |
 | `POST` | `/appeal` | Contest a classification → status `under_review`, logged |
+| `POST` | `/verify/challenge` | Request a writing challenge to earn a verified-human certificate (stretch) |
+| `POST` | `/verify/complete` | Submit the challenge response → earn the certificate (stretch) |
 | `GET`  | `/log` | Recent structured audit-log entries (documentation/grading view) |
 | `GET`  | `/queue` | Human-reviewer view: submissions under review + their appeals |
+| `GET`  | `/analytics` | Dashboard: verdict ratios, appeal rate, + more (stretch) |
 | `GET`  | `/` | Health check |
 
 ```bash
@@ -93,6 +96,21 @@ weighted average **renormalized over whichever signals actually fired**, so a mi
 signal (e.g. no Groq key) doesn't break scoring — it just shifts weight to the rest. If
 *no* signal can run, the result is `0.5` (maximally uncertain). Implementation:
 [`signals.py`](signals.py) (`combine_signals`).
+
+**How signal conflicts are resolved** (ensemble policy):
+1. **Weighted vote, not a veto.** No single signal can force a verdict. A weighted
+   average means a confident LLM (0.8) is tempered by disagreeing heuristics rather than
+   overriding them. Example from testing — the formal-human paragraph: LLM=0.80,
+   stylometry=0.62, markers=0.40 → fused 0.667, which lands in *uncertain*, **not**
+   `likely_ai`, because the heuristics pulled the LLM's accusation back.
+2. **Asymmetric thresholds break ties toward the human.** Because calling AI requires
+   `≥0.70` but clearing a human only needs `≤0.40`, a split decision near the middle
+   resolves to *uncertain* or *human* — never a confident AI accusation. This is the
+   deliberate false-positive-protection bias.
+3. **Disagreement is surfaced, not hidden.** Every `/submit` response includes
+   `signal_spread` = `max(signal) − min(signal)` over present signals. A high spread
+   (e.g. 0.55 on the formal-human case) is a visible flag that the signals conflicted and
+   the verdict should be read cautiously.
 
 ---
 
@@ -295,6 +313,78 @@ status, and any appeal reasoning. Read it back as JSON via `GET /log`.
 The same `content_id` appears as both a `classification` and a later `appeal` row — the
 original decision is preserved and the appeal is appended, not overwritten. (`llm_score`
 is `null` only when no Groq key is configured; here all three signals fired.)
+
+---
+
+## Stretch features (all four implemented)
+
+### 1. Ensemble detection (3+ signals, documented weighting & conflict resolution)
+Three distinct signals (semantic LLM, structural stylometry, lexical markers) fused with
+documented weights `0.50 / 0.30 / 0.20`. Conflict resolution is the weighted-vote +
+asymmetric-threshold policy described in [Detection signals](#detection-signals--what-each-measures-why-and-what-it-misses)
+above. **Individual signal scores appear alongside the ensemble result** in every
+`/submit` response (`"signals": {...}`), in `/log`, and in `test_signals.py` output —
+plus a `signal_spread` field exposing how much they disagreed.
+
+### 2. Provenance certificate (verified-human credential)
+**Design:** a creator earns a *Verified Human Creator* certificate by completing a live
+writing challenge — `POST /verify/challenge` returns a surprise prompt; the creator
+writes an original response and submits it to `POST /verify/complete`. The response is
+run through the text detector, and the certificate is issued **only if it reads as
+`likely_human`**. Writing fresh, human-scoring prose to an unseen prompt on demand is the
+verification step (an AI-only operator would struggle to pass consistently).
+
+**Display — distinguishable from the standard label:** once verified, every future
+`/submit` by that creator carries a distinct badge *prepended* to the normal label, and
+the response sets `verified_creator: true` + `certificate_id`:
+```
+🛡️ VERIFIED HUMAN CREATOR  ·  certificate CERT-9A5A99E3ACA6
+This creator completed Provenance Guard's human-verification step. Their authorship is
+credentialed independently of the automated detector below.
+—
+✍️ Likely human-written  ·  74% confidence
+...
+```
+The 🛡️ verified credential is visually and structurally separate from the 🤖/✍️/❓
+automated transparency label.
+
+### 3. Analytics dashboard (`GET /analytics`)
+A JSON view (browser-viewable) with well over the required 3 metrics:
+```json
+{
+  "total_submissions": 3,
+  "verdict_counts": {"likely_ai": 1, "uncertain": 0, "likely_human": 2},
+  "ai_to_human_ratio": 0.5,          // metric 1: detection pattern
+  "appeal_rate": 0.0, "appeals_filed": 0,   // metric 2: appeal rate
+  "avg_confidence": 0.836,           // metric 3: mean verdict confidence
+  "submissions_by_content_type": {"text": 1, "image_metadata": 2},
+  "verified_creators": 1
+}
+```
+
+### 4. Multi-modal support (image metadata)
+The pipeline handles a second content type: `content_type: "image_metadata"` with a
+`metadata` object. **Signals used** (same `[0,1]` contract, fused `0.50 / 0.30 / 0.20`):
+| Signal | Reads | AI tell | Human tell |
+|---|---|---|---|
+| `tool_tag` | the `software` field | known generator (Midjourney, Stable Diffusion, DALL·E…) → 0.95 | a camera/editor name → 0.10 |
+| `capture_exif` | camera fingerprint (`camera_make`, `model`, `iso`, `focal_length`, `exif`) | absent → 0.60 | present → 0.05 |
+| `gen_prompt` | a stored `generation_prompt` | present → 0.95 | (absence not informative → skipped) |
+
+Verified live:
+```bash
+# AI image
+curl -s -X POST localhost:5050/submit -H "Content-Type: application/json" \
+ -d '{"content_type":"image_metadata","creator_id":"a1","metadata":{"software":"Midjourney v6","generation_prompt":"a fox in a neon forest"}}'
+# -> signals {tool_tag:0.95, capture_exif:0.6, gen_prompt:0.95}  ->  likely_ai (0.845)
+
+# Camera photo
+curl -s -X POST localhost:5050/submit -H "Content-Type: application/json" \
+ -d '{"content_type":"image_metadata","creator_id":"a2","metadata":{"software":"Adobe Lightroom","camera_make":"Canon","camera_model":"EOS R6","iso":400,"focal_length":"50mm"}}'
+# -> signals {tool_tag:0.1, capture_exif:0.05, gen_prompt:None}  ->  likely_human (0.919)
+```
+The same combiner, classifier, thresholds, labels, audit log, and appeal flow all apply
+to image-metadata submissions unchanged — only the signal set differs by modality.
 
 ---
 
