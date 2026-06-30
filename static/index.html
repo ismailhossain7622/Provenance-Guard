@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Provenance Guard</title>
+<style>
+  :root { --bg:#0f1117; --card:#1a1d27; --line:#2a2f3d; --muted:#8b93a7; --txt:#e6e9f0;
+          --ai:#e5534b; --human:#3fb950; --unc:#d29922; --accent:#6e9bff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg);
+         color:var(--txt); line-height:1.5; }
+  .wrap { max-width:760px; margin:0 auto; padding:32px 20px 80px; }
+  h1 { font-size:1.6rem; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 24px; font-size:.95rem; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px;
+          padding:20px; margin-bottom:18px; }
+  label { display:block; font-size:.85rem; color:var(--muted); margin:0 0 6px; }
+  textarea, input, select { width:100%; background:#11141c; color:var(--txt);
+          border:1px solid var(--line); border-radius:8px; padding:10px 12px; font:inherit; }
+  textarea { min-height:130px; resize:vertical; }
+  .row { display:flex; gap:12px; margin-top:12px; }
+  .row > div { flex:1; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px;
+           padding:11px 18px; font:inherit; font-weight:600; cursor:pointer; margin-top:14px; }
+  button:hover { filter:brightness(1.08); }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--txt); }
+  .tabs { display:flex; gap:8px; margin-bottom:16px; }
+  .tab { padding:8px 14px; border:1px solid var(--line); border-radius:8px; cursor:pointer;
+         color:var(--muted); font-size:.9rem; }
+  .tab.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .hidden { display:none; }
+  .label-box { border-radius:10px; padding:16px; white-space:pre-line; font-size:.95rem;
+               border-left:5px solid var(--line); background:#11141c; }
+  .label-box.likely_ai { border-color:var(--ai); }
+  .label-box.likely_human { border-color:var(--human); }
+  .label-box.uncertain { border-color:var(--unc); }
+  .meter { height:10px; border-radius:6px; background:#11141c; overflow:hidden; margin:10px 0 4px; }
+  .meter > i { display:block; height:100%; }
+  .pill { display:inline-block; font-size:.72rem; padding:2px 8px; border-radius:20px;
+          background:#11141c; border:1px solid var(--line); color:var(--muted); margin-right:6px; }
+  table { width:100%; border-collapse:collapse; margin-top:12px; font-size:.85rem; }
+  td,th { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  .links a { color:var(--accent); margin-right:16px; font-size:.85rem; }
+  .small { font-size:.8rem; color:var(--muted); }
+  .err { color:var(--ai); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🛡️ Provenance Guard</h1>
+  <p class="sub">Is this writing human-made or AI-generated? Paste something below and find out.</p>
+
+  <div class="tabs">
+    <div class="tab active" data-mode="text" onclick="setMode('text')">✍️ Text</div>
+    <div class="tab" data-mode="image" onclick="setMode('image')">🖼️ Image metadata</div>
+  </div>
+
+  <div class="card">
+    <!-- TEXT MODE -->
+    <div id="text-mode">
+      <label>Paste a poem, story excerpt, or blog post</label>
+      <textarea id="text" placeholder="The sun dipped below the horizon..."></textarea>
+    </div>
+
+    <!-- IMAGE MODE -->
+    <div id="image-mode" class="hidden">
+      <div class="row" style="margin-top:0">
+        <div><label>Software / tool</label><input id="software" placeholder="Midjourney v6 / Canon"></div>
+        <div><label>Camera make (optional)</label><input id="camera_make" placeholder="Canon"></div>
+      </div>
+      <div class="row">
+        <div><label>Generation prompt (if any)</label><input id="generation_prompt" placeholder="a fox in a neon forest"></div>
+        <div><label>ISO (optional)</label><input id="iso" placeholder="400"></div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div><label>Creator ID</label><input id="creator_id" value="demo-user"></div>
+    </div>
+    <button onclick="analyze()">Analyze</button>
+    <div id="err" class="err"></div>
+  </div>
+
+  <!-- RESULT -->
+  <div id="result" class="card hidden">
+    <div id="label" class="label-box"></div>
+    <div class="meter"><i id="bar"></i></div>
+    <div class="small">Confidence <b id="conf"></b> · AI-likelihood <b id="ail"></b> · signal spread <b id="spread"></b></div>
+    <div id="badge"></div>
+    <table>
+      <thead><tr><th>Signal</th><th>Score (1 = AI)</th></tr></thead>
+      <tbody id="signals"></tbody>
+    </table>
+    <div class="small" style="margin-top:10px">content_id: <span id="cid"></span></div>
+
+    <!-- APPEAL -->
+    <div style="margin-top:18px; border-top:1px solid var(--line); padding-top:14px">
+      <label>Disagree with this result? File an appeal</label>
+      <textarea id="reason" style="min-height:70px" placeholder="I wrote this myself because..."></textarea>
+      <button class="ghost" onclick="appeal()">Submit appeal</button>
+      <div id="appeal-msg" class="small"></div>
+    </div>
+  </div>
+
+  <div class="card links">
+    <b class="small">Other views:</b><br><br>
+    <a href="/analytics" target="_blank">📊 Analytics dashboard</a>
+    <a href="/log" target="_blank">📜 Audit log</a>
+    <a href="/queue" target="_blank">🗂️ Review queue</a>
+  </div>
+</div>
+
+<script>
+let mode = 'text';
+let lastContentId = null;
+
+function setMode(m){
+  mode = m;
+  document.querySelectorAll('.tab').forEach(t =>
+    t.classList.toggle('active', t.dataset.mode === m));
+  document.getElementById('text-mode').classList.toggle('hidden', m !== 'text');
+  document.getElementById('image-mode').classList.toggle('hidden', m !== 'image');
+}
+
+async function analyze(){
+  document.getElementById('err').textContent = '';
+  const creator_id = document.getElementById('creator_id').value.trim() || 'demo-user';
+  let body;
+  if (mode === 'text'){
+    const text = document.getElementById('text').value.trim();
+    if (!text){ document.getElementById('err').textContent = 'Please enter some text.'; return; }
+    body = { text, creator_id };
+  } else {
+    const meta = {};
+    const sw = document.getElementById('software').value.trim();
+    const cm = document.getElementById('camera_make').value.trim();
+    const gp = document.getElementById('generation_prompt').value.trim();
+    const iso = document.getElementById('iso').value.trim();
+    if (sw) meta.software = sw;
+    if (cm) meta.camera_make = cm;
+    if (gp) meta.generation_prompt = gp;
+    if (iso) meta.iso = iso;
+    if (!Object.keys(meta).length){ document.getElementById('err').textContent = 'Enter at least one metadata field.'; return; }
+    body = { content_type:'image_metadata', creator_id, metadata: meta };
+  }
+
+  let r;
+  try {
+    r = await fetch('/submit', { method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(body) });
+  } catch(e){ document.getElementById('err').textContent = 'Could not reach the server.'; return; }
+
+  if (r.status === 429){ document.getElementById('err').textContent = 'Rate limit hit (10/min). Wait a moment.'; return; }
+  const d = await r.json();
+  if (d.error){ document.getElementById('err').textContent = d.error; return; }
+  render(d);
+}
+
+function render(d){
+  lastContentId = d.content_id;
+  const colors = { likely_ai:'var(--ai)', likely_human:'var(--human)', uncertain:'var(--unc)' };
+  const box = document.getElementById('label');
+  box.className = 'label-box ' + d.attribution;
+  box.textContent = d.label;
+  const pct = Math.round(d.confidence * 100);
+  const bar = document.getElementById('bar');
+  bar.style.width = pct + '%';
+  bar.style.background = colors[d.attribution] || 'var(--muted)';
+  document.getElementById('conf').textContent = pct + '%';
+  document.getElementById('ail').textContent = d.ai_likelihood;
+  document.getElementById('spread').textContent = d.signal_spread;
+  document.getElementById('cid').textContent = d.content_id;
+  document.getElementById('badge').innerHTML = d.verified_creator
+    ? '<span class="pill" style="border-color:var(--accent);color:var(--accent)">🛡️ Verified Human Creator · '+d.certificate_id+'</span>' : '';
+
+  const rows = Object.entries(d.signals).map(([k,v]) =>
+    `<tr><td>${k}</td><td>${v===null ? '<span class="small">— not available</span>' : v}</td></tr>`).join('');
+  document.getElementById('signals').innerHTML = rows;
+
+  document.getElementById('appeal-msg').textContent = '';
+  document.getElementById('reason').value = '';
+  document.getElementById('result').classList.remove('hidden');
+  document.getElementById('result').scrollIntoView({behavior:'smooth'});
+}
+
+async function appeal(){
+  if (!lastContentId) return;
+  const reasoning = document.getElementById('reason').value.trim();
+  if (!reasoning){ document.getElementById('appeal-msg').textContent = 'Enter your reasoning first.'; return; }
+  const r = await fetch('/appeal', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ content_id:lastContentId, creator_reasoning:reasoning }) });
+  const d = await r.json();
+  document.getElementById('appeal-msg').innerHTML = d.error
+    ? '<span class="err">'+d.error+'</span>'
+    : '✅ '+d.message+' (status: '+d.status+')';
+}
+</script>
+</body>
+</html>

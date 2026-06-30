@@ -20,7 +20,7 @@ import uuid
 import random
 
 from dotenv import load_dotenv
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
@@ -58,6 +58,12 @@ def _verified_badge(creator_id):
 
 @app.route("/")
 def home():
+    # Serve the browser UI. The JSON health check moved to /health.
+    return send_from_directory("static", "index.html")
+
+
+@app.route("/health")
+def health():
     return jsonify({"service": "Provenance Guard", "status": "running"})
 
 

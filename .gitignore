@@ -4,4 +4,6 @@ __pycache__/
 .env
 *.db
 audit_log.jsonl
+server.log
+nohup.out
 .DS_Store
